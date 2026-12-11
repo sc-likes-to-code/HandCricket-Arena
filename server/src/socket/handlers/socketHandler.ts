@@ -3,6 +3,12 @@ import { RoomManager } from '../../services/roomManager.js';
 import { GameStateMachine } from '../../game/stateMachine.js';
 import { AckResponse, GameRoom } from '@handcricket/shared';
 
+
+// A socket may only act for the player it joined or reconnected as
+function ownsPlayer(room: GameRoom, playerId: string, socketId: string): boolean {
+  return room.players.some((p) => p.id === playerId && p.socketId === socketId);
+}
+
 export class SocketHandler {
   private io: Server;
   private roomManager: RoomManager;
@@ -34,14 +40,15 @@ export class SocketHandler {
     // 2. Create Room
     socket.on(
       'create-room',
-      (data: { playerId: string; nickname: string }, callback: (res: AckResponse<{ room: GameRoom }>) => void) => {
+      (data: { playerId: string; nickname: string }, callback: (res: AckResponse<{ room: GameRoom; seatToken: string }>) => void) => {
         try {
           if (!data.playerId || !data.nickname) {
             return callback({ success: false, error: 'Player ID and nickname are required' });
           }
           const room = this.roomManager.createRoom(data.playerId, data.nickname, socket.id);
+          const seatToken = this.roomManager.issueSeatToken(room.code, data.playerId);
           socket.join(room.code);
-          callback({ success: true, data: { room } });
+          callback({ success: true, data: { room, seatToken } });
         } catch (err: any) {
           callback({ success: false, error: err.message || 'Failed to create room' });
         }
@@ -51,15 +58,16 @@ export class SocketHandler {
     // 3. Join Room
     socket.on(
       'join-room',
-      (data: { roomCode: string; playerId: string; nickname: string }, callback: (res: AckResponse<{ room: GameRoom }>) => void) => {
+      (data: { roomCode: string; playerId: string; nickname: string }, callback: (res: AckResponse<{ room: GameRoom; seatToken: string }>) => void) => {
         try {
           if (!data.roomCode || !data.playerId || !data.nickname) {
             return callback({ success: false, error: 'Room code, player ID, and nickname are required' });
           }
           const room = this.roomManager.joinRoom(data.roomCode, data.playerId, data.nickname, socket.id);
+          const seatToken = this.roomManager.issueSeatToken(room.code, data.playerId);
           socket.join(room.code);
           
-          callback({ success: true, data: { room } });
+          callback({ success: true, data: { room, seatToken } });
           this.broadcastRoomUpdate(room.code, room);
         } catch (err: any) {
           callback({ success: false, error: err.message || 'Failed to join room' });
@@ -70,12 +78,12 @@ export class SocketHandler {
     // 4. Reconnect Room
     socket.on(
       'reconnect-room',
-      (data: { roomCode: string; playerId: string }, callback: (res: AckResponse<{ room: GameRoom }>) => void) => {
+      (data: { roomCode: string; playerId: string; seatToken: string }, callback: (res: AckResponse<{ room: GameRoom }>) => void) => {
         try {
           if (!data.roomCode || !data.playerId) {
             return callback({ success: false, error: 'Room code and player ID are required' });
           }
-          const room = this.roomManager.reconnectPlayer(data.roomCode, data.playerId, socket.id);
+          const room = this.roomManager.reconnectPlayer(data.roomCode, data.playerId, socket.id, data.seatToken);
           socket.join(room.code);
           
           callback({ success: true, data: { room } });
@@ -93,6 +101,7 @@ export class SocketHandler {
         try {
           const room = this.roomManager.getRoom(data.roomCode);
           if (!room) return callback({ success: false, error: 'Room not found' });
+          if (!ownsPlayer(room, data.playerId, socket.id)) return callback({ success: false, error: 'Not your player' });
 
           if (room.status !== 'LOBBY' && room.status !== 'READY') {
             return callback({ success: false, error: 'Ready status can only change in the lobby' });
@@ -122,6 +131,7 @@ export class SocketHandler {
         try {
           const room = this.roomManager.getRoom(data.roomCode);
           if (!room) return callback({ success: false, error: 'Room not found' });
+          if (!ownsPlayer(room, data.playerId, socket.id)) return callback({ success: false, error: 'Not your player' });
 
           const player = room.players.find((p) => p.id === data.playerId);
           if (!player || !player.isHost) {
@@ -148,6 +158,7 @@ export class SocketHandler {
         try {
           const room = this.roomManager.getRoom(data.roomCode);
           if (!room) return callback({ success: false, error: 'Room not found' });
+          if (!ownsPlayer(room, data.playerId, socket.id)) return callback({ success: false, error: 'Not your player' });
 
           const player = room.players.find((p) => p.id === data.playerId);
           if (!player || player.isHost) {
@@ -171,6 +182,7 @@ export class SocketHandler {
         try {
           const room = this.roomManager.getRoom(data.roomCode);
           if (!room) return callback({ success: false, error: 'Room not found' });
+          if (!ownsPlayer(room, data.playerId, socket.id)) return callback({ success: false, error: 'Not your player' });
 
           GameStateMachine.handleTossDecision(room, data.playerId, data.choice);
           
@@ -189,6 +201,7 @@ export class SocketHandler {
         try {
           const room = this.roomManager.getRoom(data.roomCode);
           if (!room) return callback({ success: false, error: 'Room not found' });
+          if (!ownsPlayer(room, data.playerId, socket.id)) return callback({ success: false, error: 'Not your player' });
 
           const { resolved, revealTime } = GameStateMachine.submitChoice(room, data.playerId, data.choice);
           
@@ -231,6 +244,10 @@ export class SocketHandler {
             if (typeof callback === 'function') callback({ success: false, error: 'Room not found' });
             return;
           }
+          if (!ownsPlayer(room, data.playerId, socket.id)) {
+            if (typeof callback === 'function') callback({ success: false, error: 'Not your player' });
+            return;
+          }
 
           GameStateMachine.startSecondInnings(room);
           if (typeof callback === 'function') callback({ success: true });
@@ -248,6 +265,7 @@ export class SocketHandler {
         try {
           const room = this.roomManager.getRoom(data.roomCode);
           if (!room) return callback({ success: false, error: 'Room not found' });
+          if (!ownsPlayer(room, data.playerId, socket.id)) return callback({ success: false, error: 'Not your player' });
 
           const { resetToToss, resetToLobby } = GameStateMachine.handlePlayAgain(room, data.playerId, data.accept);
           
@@ -264,6 +282,10 @@ export class SocketHandler {
       'leave-room',
       (data: { roomCode: string; playerId: string }, callback: (res: AckResponse) => void) => {
         try {
+          const current = this.roomManager.getRoom(data.roomCode);
+          if (current && !ownsPlayer(current, data.playerId, socket.id)) {
+            return callback({ success: false, error: 'Not your player' });
+          }
           const room = this.roomManager.leaveRoom(data.roomCode, data.playerId);
           socket.leave(data.roomCode);
           callback({ success: true });

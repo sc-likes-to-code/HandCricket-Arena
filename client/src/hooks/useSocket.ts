@@ -38,16 +38,18 @@ export function useSocket() {
       // Auto-reconnect if we had an active room in memory/storage
       const storedRoomCode = sessionStorage.getItem('hc_room_code');
       const storedPlayerId = localStorage.getItem('hc_player_id');
-      if (storedRoomCode && storedPlayerId) {
+      const storedSeatToken = sessionStorage.getItem('hc_seat_token');
+      if (storedRoomCode && storedPlayerId && storedSeatToken) {
         socketInstance.emit(
           'reconnect-room',
-          { roomCode: storedRoomCode, playerId: storedPlayerId },
+          { roomCode: storedRoomCode, playerId: storedPlayerId, seatToken: storedSeatToken },
           (res: AckResponse<{ room: GameRoom }>) => {
             if (res.success && res.data) {
               setRoom(res.data.room);
             } else {
               // Room expired during disconnection
               sessionStorage.removeItem('hc_room_code');
+              sessionStorage.removeItem('hc_seat_token');
               setRoom(null);
             }
           }
@@ -111,9 +113,10 @@ export function useSocket() {
 
   const createRoom = async (playerId: string, nickname: string) => {
     try {
-      const data = await emitAck<{ room: GameRoom }>('create-room', { playerId, nickname });
+      const data = await emitAck<{ room: GameRoom; seatToken: string }>('create-room', { playerId, nickname });
       setRoom(data.room);
       sessionStorage.setItem('hc_room_code', data.room.code);
+      sessionStorage.setItem('hc_seat_token', data.seatToken);
       setError(null);
       return data.room;
     } catch (err: any) {
@@ -124,9 +127,10 @@ export function useSocket() {
 
   const joinRoom = async (roomCode: string, playerId: string, nickname: string) => {
     try {
-      const data = await emitAck<{ room: GameRoom }>('join-room', { roomCode, playerId, nickname });
+      const data = await emitAck<{ room: GameRoom; seatToken: string }>('join-room', { roomCode, playerId, nickname });
       setRoom(data.room);
       sessionStorage.setItem('hc_room_code', data.room.code);
+      sessionStorage.setItem('hc_seat_token', data.seatToken);
       setError(null);
       return data.room;
     } catch (err: any) {
@@ -210,6 +214,7 @@ export function useSocket() {
       await emitAck('leave-room', { roomCode, playerId });
       setRoom(null);
       sessionStorage.removeItem('hc_room_code');
+      sessionStorage.removeItem('hc_seat_token');
       setError(null);
     } catch (err: any) {
       setError(err.message);
@@ -220,6 +225,7 @@ export function useSocket() {
   const resetRoomState = () => {
     setRoom(null);
     sessionStorage.removeItem('hc_room_code');
+    sessionStorage.removeItem('hc_seat_token');
   };
 
   return {

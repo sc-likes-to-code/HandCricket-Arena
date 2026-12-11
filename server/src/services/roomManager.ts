@@ -10,6 +10,7 @@ const ROOM_MAX_INACTIVITY_MS = 5 * 60 * 1000; // 5 minutes
 export class RoomManager {
   private rooms: Map<string, GameRoom> = new Map();
   private disconnectTimers: Map<string, NodeJS.Timeout> = new Map(); // key: roomCode + "_" + playerId
+  private seatTokens: Map<string, string> = new Map(); // key: roomCode + "_" + playerId -> secret for reconnecting
 
   /**
    * Generates a cryptographically secure 6-letter room code
@@ -34,6 +35,15 @@ export class RoomManager {
   /**
    * Creates a new game room with the host
    */
+  /**
+   * Issues the secret a player needs to reconnect to their seat
+   */
+  public issueSeatToken(code: string, playerId: string): string {
+    const token = crypto.randomUUID();
+    this.seatTokens.set(`${code.toUpperCase().trim()}_${playerId}`, token);
+    return token;
+  }
+
   public createRoom(playerId: string, nickname: string, socketId: string): GameRoom {
     const code = this.generateRoomCode();
     const host: Player = {
@@ -106,12 +116,8 @@ export class RoomManager {
     // Check if player is somehow already in the room
     const existingPlayer = room.players.find((p) => p.id === playerId);
     if (existingPlayer) {
-      // Re-association
-      existingPlayer.socketId = socketId;
-      existingPlayer.connected = true;
-      existingPlayer.disconnectedAt = null;
-      room.lastActive = Date.now();
-      return room;
+      // Rejoining an occupied seat goes through reconnect-room with its seat token
+      throw new Error('Player already in this room');
     }
 
     const guest: Player = {
@@ -144,6 +150,7 @@ export class RoomManager {
 
     // Clear any active disconnect timer for this player
     const timerKey = `${code}_${playerId}`;
+    this.seatTokens.delete(`${code.toUpperCase().trim()}_${playerId}`);
     const timer = this.disconnectTimers.get(timerKey);
     if (timer) {
       clearTimeout(timer);
@@ -242,7 +249,7 @@ export class RoomManager {
   /**
    * Reconnects a player who disconnected temporarily
    */
-  public reconnectPlayer(code: string, playerId: string, socketId: string): GameRoom {
+  public reconnectPlayer(code: string, playerId: string, socketId: string, seatToken: string): GameRoom {
     const upperCode = code.toUpperCase().trim();
     const room = this.rooms.get(upperCode);
     if (!room) {
@@ -251,6 +258,12 @@ export class RoomManager {
 
     const player = room.players.find((p) => p.id === playerId);
     if (!player) {
+      throw new Error('Player not part of this room');
+    }
+
+    // Only the client that was given this seat's token may take it back
+    const expected = this.seatTokens.get(`${upperCode}_${playerId}`);
+    if (!expected || seatToken !== expected) {
       throw new Error('Player not part of this room');
     }
 
@@ -278,6 +291,7 @@ export class RoomManager {
     if (room) {
       room.players.forEach((p) => {
         const timerKey = `${code}_${p.id}`;
+        this.seatTokens.delete(timerKey);
         const timer = this.disconnectTimers.get(timerKey);
         if (timer) {
           clearTimeout(timer);

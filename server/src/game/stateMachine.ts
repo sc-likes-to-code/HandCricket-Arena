@@ -115,7 +115,7 @@ export class GameStateMachine {
       throw new Error('Moves can only be submitted during active innings');
     }
 
-    if (choice < 1 || choice > 6) {
+    if (!Number.isInteger(choice) || choice < 1 || choice > 6) {
       throw new Error('Move choice must be between 1 and 6');
     }
 
